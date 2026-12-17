@@ -244,13 +244,13 @@ tr.hist td{background:var(--soft);white-space:normal;text-align:left}
 <section class="t-sky">
   <div class="wrap">
     <h2>지도에서 보기</h2>
-    <p class="sub">카카오맵 키를 넣으면 건물마다 최근 거래가가 지도 위에 이름표로 떠요. 키는 이 브라우저에만 저장돼요.</p>
+    <p class="sub">카카오맵 키를 한 번만 넣어 두면, 다음부터는 엑셀을 올리거나 조건을 바꿀 때마다 지도가 자동으로 그려져요. 키는 이 브라우저에만 저장돼요.</p>
     <div class="mapbar">
       <input type="text" id="kakaoKey" placeholder="카카오 JavaScript 키" aria-label="카카오 JavaScript 키" autocomplete="off">
       <button type="button" id="mapBtn">지도 열기</button>
     </div>
     <div id="map">키를 넣고 ‘지도 열기’를 누르면 지금 조건의 건물이 지도에 나와요.</div>
-    <p id="mapMsg"></p><p class="sub" id="mapLegend" hidden>이름표 색: <b style="background:#bcd7f5;color:#2b3a55;padding:0 6px;border-radius:6px">하늘</b> 평당 시세 하위 1/3 · <b style="background:#bfe8d6;color:#2b3a55;padding:0 6px;border-radius:6px">민트</b> 중간 · <b style="background:#d9ccf6;color:#2b3a55;padding:0 6px;border-radius:6px">라벤더</b> 상위 1/3</p>
+    <p id="mapMsg"></p><p class="sub" id="mapLegend" hidden>색: <b style="background:#bcd7f5;color:#2b3a55;padding:0 6px;border-radius:6px">하늘</b> 평당 시세 하위 1/3 · <b style="background:#bfe8d6;color:#2b3a55;padding:0 6px;border-radius:6px">민트</b> 중간 · <b style="background:#d9ccf6;color:#2b3a55;padding:0 6px;border-radius:6px">라벤더</b> 상위 1/3</p>
   </div>
 </section>
 
@@ -424,7 +424,7 @@ function render(){
   bucket([['반지하',f=>f<=0],['1층',f=>f===1],['2층',f=>f===2],['3층',f=>f===3],['4층 이상',f=>f>=4]],r=>r.fl,'byFloor');
   bucket([['30㎡ 미만',a=>a<30],['30~40㎡',a=>a>=30&&a<40],['40~60㎡',a=>a>=40&&a<60],['60~85㎡',a=>a>=60&&a<85],['85㎡ 이상',a=>a>=85]],r=>r.area,'byArea');
 
-  renderBuildings(rs);renderDongTable(rs);if(estOn)estimate();
+  renderBuildings(rs);renderDongTable(rs);if(estOn)estimate();autoMap();
 }
 
 function bKey(r){return `${r.kind}|${r.sgg}|${r.jibun}|${r.name}`}
@@ -492,10 +492,13 @@ async function copyTable(which){
 function flash(t){const b=document.querySelector('[data-copy].last');if(b){const o=b.textContent;b.textContent=t.length>14?'복사됨':t;setTimeout(()=>b.textContent=o,1800)}$('copyMsg').textContent=t}
 
 /* ---------- 지도 (카카오) ---------- */
-let kmap=null,overlays=[];
+let kmap=null,tip=null,items=[],clusterOvs=[],mapRun=0,mapT=0;
+const IN_CLAUDE=/claude\.(ai|site)|claudeusercontent/.test(location.hostname)||location.protocol==='file:';
+function autoMap(){clearTimeout(mapT);if(IN_CLAUDE||!ALL.length||!$('kakaoKey').value.trim())return;mapT=setTimeout(drawMap,500)}
 const geoCache=(()=>{try{return JSON.parse(localStorage.getItem('vg_geo')||'{}')}catch{return {}}})();
 const saveGeo=()=>{try{localStorage.setItem('vg_geo',JSON.stringify(geoCache))}catch{}};
 try{$('kakaoKey').value=localStorage.getItem('vg_kkey')||''}catch{}
+const shortWon=m=>m>=10000?(Math.round(m/100)/100).toFixed(2).replace(/\.?0+$/,'')+'억':Math.round(m).toLocaleString()+'만';
 function loadKakao(key){return new Promise((res,rej)=>{
   if(window.kakao?.maps?.services)return res();
   const s=document.createElement('script');
@@ -503,37 +506,83 @@ function loadKakao(key){return new Promise((res,rej)=>{
   s.onload=()=>window.kakao?.maps?kakao.maps.load(res):rej(new Error('kakao'));s.onerror=()=>{s.remove();rej(new Error('blocked'))};
   document.head.appendChild(s);setTimeout(()=>rej(new Error('timeout')),10000);
 })}
+const CL=[['#bcd7f5','#d9e9fb'],['#bfe8d6','#dcf3e8'],['#d9ccf6','#ebe4fb']];
+function labelMode(){
+  if(!kmap)return;const lv=kmap.getLevel();
+  for(const it of items){it.tag.textContent=lv<=2?`${it.b.name} ${won(it.b.last)}`:shortWon(it.b.last);it.tag.style.fontSize=lv<=2?'12px':'13px'}
+}
+function regroup(){
+  if(!kmap)return;
+  clusterOvs.forEach(o=>o.setMap(null));clusterOvs=[];
+  const lv=kmap.getLevel();
+  if(lv<4){items.forEach(it=>it.ov.getMap()||it.ov.setMap(kmap));return}
+  const pj=kmap.getProjection(),G=70,cells=new Map();
+  for(const it of items){const pt=pj.containerPointFromCoords(it.ll),k=Math.floor(pt.x/G)+','+Math.floor(pt.y/G);if(!cells.has(k))cells.set(k,[]);cells.get(k).push(it)}
+  for(const g of cells.values()){
+    if(g.length===1){g[0].ov.getMap()||g[0].ov.setMap(kmap);continue}
+    g.forEach(it=>it.ov.setMap(null));
+    const lat=avg(g.map(it=>it.ll.getLat())),lng=avg(g.map(it=>it.ll.getLng())),pp=avg(g.map(it=>it.b.ppy));
+    const sz=g.length>=50?66:g.length>=20?56:g.length>=8?48:40;
+    const d=document.createElement('div');
+    d.style.cssText=`width:${sz}px;height:${sz}px;border-radius:50%;background:${g.length>=50?'rgba(111,88,196,.92)':'rgba(217,204,246,.95)'};color:${g.length>=50?'#fff':'#2b3a55'};border:3px solid #fff;box-shadow:0 3px 10px rgba(43,58,85,.28);display:flex;flex-direction:column;align-items:center;justify-content:center;font:700 15px/1.05 sans-serif;cursor:pointer`;
+    const a=document.createElement('span');a.textContent=g.length;const b=document.createElement('span');b.textContent=`평당 ${n0(pp)}만`;b.style.cssText='font-size:9px;font-weight:600;opacity:.85;margin-top:2px';d.append(a,b);
+    d.title=`건물 ${g.length}개 · 평균 평당 시세 ${n0(pp)}만원 · 누르면 확대`;
+    const ll=new kakao.maps.LatLng(lat,lng);
+    d.addEventListener('click',()=>kmap.setLevel(Math.max(1,lv-2),{anchor:ll}));
+    const o=new kakao.maps.CustomOverlay({position:ll,content:d,zIndex:5});o.setMap(kmap);clusterOvs.push(o);
+  }
+}
+function showTip(it){
+  const b=it.b,d=document.createElement('div');
+  d.style.cssText='background:#fff;color:#2b3a55;border:1px solid #d6dcea;border-radius:12px;padding:10px 12px;font:13px/1.5 sans-serif;box-shadow:0 6px 18px rgba(43,58,85,.2);min-width:190px;pointer-events:none';
+  const rows=[[b.name,''],['최근 거래',`${won(b.last)} (${b.lastD})`],['평당 시세',`${n0(b.ppy)}만원`],['거래',`${b.n}건`],['건축년도',isFinite(b.by)?`${b.by}년`:'-'],['위치',`${b.dong} ${b.jibun}`]];
+  rows.forEach(([k,v],i)=>{const r=document.createElement('div');if(i===0){r.textContent=k;r.style.cssText='font-weight:700;font-size:14px;margin-bottom:4px;color:#6f58c4'}else{const x=document.createElement('span');x.textContent=k+'  ';x.style.color='#66748c';const y=document.createElement('b');y.textContent=v;r.append(x,y)}d.append(r)});
+  const h=document.createElement('div');h.textContent='누르면 거래 기록으로 이동';h.style.cssText='margin-top:6px;font-size:11px;color:#8a95ab';d.append(h);
+  tip.setContent(d);tip.setPosition(it.ll);tip.setMap(kmap);
+}
 async function drawMap(){
+  const run=++mapRun;
   const key=$('kakaoKey').value.trim();
   if(!key){$('mapMsg').textContent='카카오 JavaScript 키를 먼저 넣어 주세요.';return}
   try{localStorage.setItem('vg_kkey',key)}catch{}
   $('mapMsg').textContent='카카오맵을 불러오는 중…';
   try{await loadKakao(key)}catch(e){
-    const here=location.origin,inClaude=/claude\.(ai|site)|claudeusercontent/.test(location.hostname)||location.protocol==='file:';
+    const here=location.origin,inClaude=IN_CLAUDE;
     $('mapMsg').textContent=inClaude?'이 화면(claude.ai)에서는 보안 때문에 지도가 안 나와요. GitHub에 올린 리얼시세 주소로 들어가서 지도를 열어 주세요.':`카카오가 지도 사용을 허락하지 않았어요. ① 카카오 개발자 사이트 [앱 › 플랫폼 키 › JavaScript 키 › JavaScript SDK 도메인]에 ${here} 가 정확히 등록됐는지 ② [카카오맵 › 사용 설정]이 ON인지 ③ 넣은 키가 JavaScript 키인지 확인해 주세요. 설정 직후라면 5~10분 뒤 새로고침해 보세요.`;return}
-  const el=$('map');el.textContent='';el.style.display='block';el.style.padding='0';
-  if(!kmap)kmap=new kakao.maps.Map(el,{center:new kakao.maps.LatLng(37.5,127),level:5});
-  overlays.forEach(o=>o.setMap(null));overlays=[];
+  const el=$('map');
+  if(!kmap){
+    el.textContent='';el.style.display='block';el.style.padding='0';
+    kmap=new kakao.maps.Map(el,{center:new kakao.maps.LatLng(37.5,127),level:5});
+    kmap.addControl(new kakao.maps.ZoomControl(),kakao.maps.ControlPosition.RIGHT);
+    tip=new kakao.maps.CustomOverlay({yAnchor:1.45,zIndex:50});
+    kakao.maps.event.addListener(kmap,'zoom_changed',()=>{labelMode();tip.setMap(null)});
+    kakao.maps.event.addListener(kmap,'idle',regroup);
+  }
+  items.forEach(it=>it.ov.setMap(null));clusterOvs.forEach(o=>o.setMap(null));clusterOvs=[];tip.setMap(null);items=[];
   const geo=new kakao.maps.services.Geocoder(),bounds=new kakao.maps.LatLngBounds();
   const bs=buildings(filtered()).sort((a,b)=>b.n-a.n).slice(0,300);
   const qs=bs.map(b=>b.ppy),q1=q(qs,1/3),q2=q(qs,2/3);
-  let ok=0,fail=0;
+  let fail=0;
   for(let i=0;i<bs.length;i++){
     const b=bs[i],addr=`${b.sgg} ${b.jibun}`;
     let p=geoCache[addr];
     if(!p){p=await new Promise(r=>geo.addressSearch(addr,(res,st)=>r(st===kakao.maps.services.Status.OK?[+res[0].y,+res[0].x]:null)));if(p){geoCache[addr]=p}await new Promise(r=>setTimeout(r,60))}
-    if(!p){fail++;continue}
-    ok++;const ll=new kakao.maps.LatLng(p[0],p[1]);bounds.extend(ll);
-    const tag=document.createElement('div');
-    tag.style.cssText=`background:${b.ppy<=q1?'#bcd7f5':b.ppy<=q2?'#bfe8d6':'#d9ccf6'};color:#2b3a55;border:1px solid rgba(43,58,85,.25);`+'padding:4px 8px;border-radius:8px;font:600 12px/1.3 sans-serif;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.25);cursor:pointer';
-    tag.textContent=`${b.name} ${won(b.last)}`;tag.title=`${b.dong} ${b.jibun} · ${b.n}건 · 평균 평당가 ${n0(b.ppy)}만원`;
-    tag.onclick=()=>{openB=b.k;$('bSearch').value=b.jibun;renderBuildings(filtered());$('bTable').scrollIntoView({behavior:'smooth',block:'start'})};
-    const ov=new kakao.maps.CustomOverlay({position:ll,content:tag,yAnchor:1.2});ov.setMap(kmap);overlays.push(ov);
+    if(run!==mapRun)return;
     if(i%20===0)$('mapMsg').textContent=`건물 위치 찾는 중… ${i+1}/${bs.length}`;
+    if(!p){fail++;continue}
+    const ll=new kakao.maps.LatLng(p[0],p[1]);bounds.extend(ll);
+    const c=CL[b.ppy<=q1?0:b.ppy<=q2?1:2],tag=document.createElement('div');
+    tag.style.cssText=`background:${c[0]};color:#2b3a55;border:1.5px solid #fff;padding:3px 8px;border-radius:999px;font:700 13px/1.35 sans-serif;white-space:nowrap;box-shadow:0 2px 6px rgba(43,58,85,.28);cursor:pointer`;
+    const ov=new kakao.maps.CustomOverlay({position:ll,content:tag,yAnchor:1.15,zIndex:1});
+    const it={b,ll,tag,ov};items.push(it);
+    tag.addEventListener('mouseenter',()=>{ov.setZIndex(40);tag.style.outline='2px solid #6f58c4';showTip(it)});
+    tag.addEventListener('mouseleave',()=>{ov.setZIndex(1);tag.style.outline='';tip.setMap(null)});
+    tag.addEventListener('click',()=>{openB=b.k;$('bSearch').value=b.jibun;renderBuildings(filtered());$('bTable').scrollIntoView({behavior:'smooth',block:'start'})});
   }
-  saveGeo();$('mapLegend').hidden=!ok;
-  if(ok)kmap.setBounds(bounds);
-  $('mapMsg').textContent=`${ok}개 건물 표시${fail?` · 주소를 못 찾은 ${fail}개 제외`:''}${bs.length===300?' · 거래 많은 순 300개까지':''}. 이름표를 누르면 거래 이력으로 이동해요.`;
+  saveGeo();$('mapLegend').hidden=!items.length;
+  if(items.length)kmap.setBounds(bounds);
+  labelMode();regroup();
+  $('mapMsg').textContent=`${items.length}개 건물 표시${fail?` · 주소를 못 찾은 ${fail}개 제외`:''}${bs.length===300?' · 거래 많은 순 300개까지':''}. 멀리서는 숫자 동그라미로 묶이고, 누르면 펼쳐져요. 확대하면 가격, 더 확대하면 건물 이름까지 보여요. 이름표에 마우스를 올리면 자세한 정보가 떠요.`;
 }
 
 /* ---------- 이벤트 ---------- */
