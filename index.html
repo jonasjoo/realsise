@@ -526,7 +526,7 @@ function regroup(){
     const d=document.createElement('div');
     d.style.cssText=`width:${sz}px;height:${sz}px;border-radius:50%;background:${g.length>=50?'rgba(111,88,196,.92)':'rgba(217,204,246,.95)'};color:${g.length>=50?'#fff':'#2b3a55'};border:3px solid #fff;box-shadow:0 3px 10px rgba(43,58,85,.28);display:flex;flex-direction:column;align-items:center;justify-content:center;font:700 15px/1.05 sans-serif;cursor:pointer`;
     const a=document.createElement('span');a.textContent=g.length;const b=document.createElement('span');b.textContent=`평당 ${n0(pp)}만`;b.style.cssText='font-size:9px;font-weight:600;opacity:.85;margin-top:2px';d.append(a,b);
-    d.title=`건물 ${g.length}개 · 평균 평당 시세 ${n0(pp)}만원 · 누르면 확대`;
+    d.title=`건물 ${g.length}개 · 평균 평당 시세 ${n0(pp)}만원`;
     const ll=new kakao.maps.LatLng(lat,lng);
     d.addEventListener('click',()=>kmap.setLevel(Math.max(1,lv-2),{anchor:ll}));
     const o=new kakao.maps.CustomOverlay({position:ll,content:d,zIndex:5});o.setMap(kmap);clusterOvs.push(o);
